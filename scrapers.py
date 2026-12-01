@@ -59,20 +59,27 @@ def _pause():
 # server error there is worth waiting out. On 16 October 2026 a single HTTP 502
 # from Djinni left the 11:00 digest without any Djinni vacancies, while the
 # refresh run half an hour earlier had read the same listing fine. A
-# server-side 5xx is retried after a pause; anything else (a 4xx, a timeout, a
-# refused connection) is raised at once, as before.
+# server-side 5xx is retried after a pause. So are a 403 and a 429, which the
+# boards' bot protection and rate limiting answer with for a while and then let
+# the same runner through again: on 1 December 2026 a single HTTP 403 from DOU
+# left the 11:00 digest without DOU, and with it a vacancy posted that morning,
+# while the refresh runs half an hour before and after read the listing fine.
+# Anything else (another 4xx, a timeout, a refused connection) is raised at
+# once, as before.
 LISTING_RETRIES = 2
 LISTING_RETRY_DELAY_SEC = 15
+LISTING_RETRY_CLIENT_CODES = (403, 429)
 
 
 def _read_listing(opener, req, timeout=30):
-    """Open a listing page and return its decoded body, retrying a 5xx."""
+    """Open a listing page and return its decoded body, retrying a 5xx, 403 or 429."""
     for attempt in range(LISTING_RETRIES + 1):
         try:
             with opener.open(req, timeout=timeout) as resp:
                 return resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
-            if exc.code < 500 or attempt == LISTING_RETRIES:
+            retryable = exc.code >= 500 or exc.code in LISTING_RETRY_CLIENT_CODES
+            if not retryable or attempt == LISTING_RETRIES:
                 raise
             time.sleep(LISTING_RETRY_DELAY_SEC)
 

@@ -302,6 +302,18 @@ def test_read_listing_gives_up_after_the_last_retry(monkeypatch):
     assert opener.calls == scrapers.LISTING_RETRIES + 1
 
 
+@pytest.mark.parametrize("code", [403, 429])
+def test_read_listing_retries_a_block_or_rate_limit(monkeypatch, code):
+    # On 1 December 2026 a single 403 from DOU dropped the board from the
+    # 11:00 digest, while the runs half an hour either side read it fine.
+    waits = []
+    monkeypatch.setattr(scrapers.time, "sleep", waits.append)
+    opener = _FlakyOpener([code], body="listing")
+    assert scrapers._read_listing(opener, "u") == "listing"
+    assert opener.calls == 2
+    assert waits == [scrapers.LISTING_RETRY_DELAY_SEC]
+
+
 def test_read_listing_does_not_retry_a_client_error(monkeypatch):
     waits = []
     monkeypatch.setattr(scrapers.time, "sleep", waits.append)

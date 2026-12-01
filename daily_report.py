@@ -260,12 +260,47 @@ def _tg_vac_line(vac, with_source):
     return line
 
 
-def build_telegram_messages(today, cutoff, highlight, djinni, dou, sent_at, totals, notice=""):
+def _days(n):
+    """Return ``n`` followed by the Ukrainian word for "day" in the form the
+    number takes: 1 день, 3 дні, 5 днів, 11 днів, 21 день, 22 дні."""
+    if n % 10 == 1 and n % 100 != 11:
+        word = "день"
+    elif 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        word = "дні"
+    else:
+        word = "днів"
+    return "%d %s" % (n, word)
+
+
+def quiet_days(today, last):
+    """How many days in a row, counting today, a board has had no new vacancy.
+
+    ``last`` is the board's newest posting date (see ``last_posted``): with the
+    newest posting on 27 November, 1 December is the fourth day without one.
+    The "nothing new" line that shows this is only drawn when the window holds
+    nothing, so the figure never drops below ``WINDOW_DAYS``, which is also the
+    answer when there is no date to count from.
+    """
+    if not last:
+        return WINDOW_DAYS
+    days = (datetime.date.fromisoformat(today) - datetime.date.fromisoformat(last)).days
+    return max(WINDOW_DAYS, days)
+
+
+def build_telegram_messages(
+    today, cutoff, highlight, djinni, dou, sent_at, totals, notice="", last_posted=None
+):
     """Render the report as one or more HTML messages under Telegram's limit.
 
     ``notice`` is an optional one-off line put above the heading, such as why a
     digest is being sent again. It is plain text and is escaped.
+
+    ``last_posted`` maps a board to its newest posting date (see the function
+    of that name). A board with nothing in the window says how many days it has
+    gone without a new vacancy, counted from that date; with no date it says
+    ``WINDOW_DAYS``.
     """
+    last_posted = last_posted or {}
     lines = [
         "<b>Design вакансії 🧑‍💻✨</b>",
         "🕒 <b>%s</b> (Київ)" % _esc(sent_at),
@@ -275,18 +310,26 @@ def build_telegram_messages(today, cutoff, highlight, djinni, dou, sent_at, tota
         lines[:0] = [_esc(notice), ""]
 
     def add_block(heading, items, with_source, total=None, all_url=None, source=None):
-        # A board that was scanned but has nothing in the window still gets its
-        # heading and a "nothing new" line, so the reader can tell it was checked
-        # rather than left out. It stays hidden when it was not scanned (no
-        # total: the fetch failed, or this is the highlight block), and when its
-        # vacancies all moved up into the highlight block, where a "nothing new"
-        # line would contradict the vacancies listed above it.
-        if not items and (
-            total is None or any(v["source"] == source for v in highlight)
+        # Every board gets its heading, so the reader never wonders whether it
+        # was left out. A board that was scanned but has nothing in the window
+        # says "nothing new" and for how many days in a row (see quiet_days),
+        # however long that lasts. A board
+        # whose fetch failed (it has no total) says it could not be checked
+        # instead: "nothing new" is a claim that run cannot make, and on
+        # 1 December 2026, when a 403 from DOU hid the block, it would have been
+        # wrong. A board stays hidden only when its vacancies all moved up into
+        # the highlight block, where a "nothing new" line would contradict the
+        # vacancies listed above it. The highlight block (no source) is hidden
+        # when it is empty.
+        failed = source is not None and total is None
+        if not items and not failed and (
+            source is None or any(v["source"] == source for v in highlight)
         ):
             return
         lines.append("")
-        if total is None:
+        if failed:
+            title = "<b>%s</b>" % heading
+        elif total is None:
             title = "<b>%s (%d)</b>" % (heading, len(items))
         else:
             title = "<b>%s (%d/%d)</b>" % (heading, len(items), total)
@@ -300,8 +343,11 @@ def build_telegram_messages(today, cutoff, highlight, djinni, dou, sent_at, tota
                 ALL_VACANCIES_LABEL,
             )
         lines.append(title)
-        if not items:
-            lines.append("<i>Нових вакансій за %d дні немає</i>" % WINDOW_DAYS)
+        if failed:
+            lines.append("<i>Сайт не відповів, вакансії не перевірено</i>")
+        elif not items:
+            days = quiet_days(today, last_posted.get(source))
+            lines.append("<i>Нових вакансій за %s немає</i>" % _days(days))
         last = None
         for v in items:
             date = _fmt_date(v.get("date_posted") or "—")
@@ -310,19 +356,15 @@ def build_telegram_messages(today, cutoff, highlight, djinni, dou, sent_at, tota
                 last = date
             lines.append(_tg_vac_line(v, with_source))
 
-    header_len = len(lines)
+    # Both boards always draw a block (or, when every vacancy of one moved up,
+    # the highlight block holds them), so no message is ever left with only
+    # the header and needs a "nothing at all" line of its own.
     add_block(highlight_label(), highlight, True)
     add_block(
         "🔵 Djinni", djinni, False, totals.get("djinni"), SOURCE_ALL_URL["djinni"],
         "djinni",
     )
     add_block("🟢 DOU", dou, False, totals.get("dou"), SOURCE_ALL_URL["dou"], "dou")
-
-    # Only when no block was drawn at all; an empty but scanned board already
-    # says so under its own heading.
-    if len(lines) == header_len:
-        lines.append("")
-        lines.append("Немає вакансій за період.")
 
     # Pack lines into chunks that each stay under the limit.
     messages, chunk = [], ""
@@ -552,6 +594,27 @@ def deactivate_subscribers(chat_ids):
         sys.stderr.write("Subscriber deactivate failed: %s\n" % exc)
 
 
+def last_posted(data):
+    """Return the newest posting date of each board, as ``{source: iso_date}``.
+
+    Only the Product Design / UI/UX vacancies the digest lists are counted, by
+    the same dates, so a Djinni bump date that ``_prepare`` has already written
+    into ``date_posted`` counts as a new posting here too. A board with no dated
+    vacancy of that kind in its listing (or one that failed to scrape) is left
+    out.
+    """
+    newest = {}
+    for source in ("djinni", "dou"):
+        dates = [
+            v["date_posted"]
+            for v in data[source]
+            if v.get("date_posted") and scrapers.is_product_ui_ux(v["title"])
+        ]
+        if dates:
+            newest[source] = max(dates)
+    return newest
+
+
 def week_count(data, today_d):
     """Count the Product Design / UI/UX vacancies of the last ``WEEK_DAYS`` days.
 
@@ -734,6 +797,7 @@ def main():
     )
     # After _prepare, so Djinni bump dates count as they do in the digest.
     week = week_count(data, today_d)
+    newest = last_posted(data)
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     allow_highlight = highlight_recipients()
 
@@ -741,11 +805,11 @@ def main():
         """Build the full report messages, and the reduced ones only when the
         highlight block is restricted to specific chats."""
         full = build_telegram_messages(
-            today, cutoff, highlight, djinni, dou, sent_at, totals, notice
+            today, cutoff, highlight, djinni, dou, sent_at, totals, notice, newest
         )
         reduced = (
             build_telegram_messages(
-                today, cutoff, [], djinni_all, dou_all, sent_at, totals, notice
+                today, cutoff, [], djinni_all, dou_all, sent_at, totals, notice, newest
             )
             if allow_highlight
             else None
