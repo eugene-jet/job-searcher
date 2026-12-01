@@ -268,9 +268,65 @@ def test_telegram_shows_empty_scanned_source_with_nothing_new_line():
     assert "Немає вакансій за період." not in body
 
 
-def test_telegram_hides_source_that_was_not_scanned():
-    # A failed fetch leaves the source out of totals; "nothing new" would be a
-    # claim the run cannot make.
+@pytest.mark.parametrize(
+    "n, text",
+    [
+        (1, "1 день"),
+        (3, "3 дні"),
+        (4, "4 дні"),
+        (5, "5 днів"),
+        (11, "11 днів"),
+        (12, "12 днів"),
+        (14, "14 днів"),
+        (21, "21 день"),
+        (22, "22 дні"),
+        (25, "25 днів"),
+        (111, "111 днів"),
+    ],
+)
+def test_days_takes_the_word_form_of_its_number(n, text):
+    assert dr._days(n) == text
+
+
+def test_quiet_days_counts_from_the_newest_posting():
+    # Newest posting on 27 November: 28, 29, 30 November and 1 December.
+    assert dr.quiet_days("2026-12-01", "2026-11-27") == 4
+    assert dr.quiet_days("2026-12-01", "2026-11-20") == 11
+
+
+def test_quiet_days_never_drops_below_the_window():
+    assert dr.quiet_days("2026-12-01", "2026-11-30") == dr.WINDOW_DAYS
+    assert dr.quiet_days("2026-12-01", None) == dr.WINDOW_DAYS
+
+
+def test_telegram_says_how_many_days_a_source_has_had_nothing_new():
+    msgs = dr.build_telegram_messages(
+        today="2026-12-01",
+        cutoff="2026-11-29",
+        highlight=[],
+        djinni=[],
+        dou=[],
+        sent_at="01-12-2026 11:00",
+        totals={"djinni": 50, "dou": 198},
+        last_posted={"djinni": "2026-11-28", "dou": "2026-11-26"},
+    )
+    body = "\n".join(msgs)
+    assert (
+        '<b>🔵 Djinni (0/50)</b> · <b><a href="%s">🗂️ Всі вакансії</a></b>\n'
+        "<i>Нових вакансій за 3 дні немає</i>"
+        % dr.scrapers.DJINNI_URLS[0].replace("&", "&amp;")
+    ) in body
+    assert (
+        '<b>🟢 DOU (0/198)</b> · <b><a href="%s">🗂️ Всі вакансії</a></b>\n'
+        "<i>Нових вакансій за 5 днів немає</i>"
+        % dr.scrapers.DOU_URL
+    ) in body
+
+
+def test_telegram_shows_source_that_was_not_scanned_as_unchecked():
+    # A failed fetch leaves the source out of totals. Its block still shows, so
+    # the reader can tell it was not left out, but it says the board could not
+    # be checked: "nothing new" would be a claim the run cannot make.
     msgs = dr.build_telegram_messages(
         today="2026-09-14",
         cutoff="2026-09-12",
@@ -281,7 +337,11 @@ def test_telegram_hides_source_that_was_not_scanned():
         totals={"djinni": 59},
     )
     body = "\n".join(msgs)
-    assert "DOU" not in body
+    assert (
+        '<b>🟢 DOU</b> · <b><a href="%s">🗂️ Всі вакансії</a></b>\n'
+        "<i>Сайт не відповів, вакансії не перевірено</i>"
+        % dr.scrapers.DOU_URL
+    ) in body
     assert "Нових вакансій за" not in body
 
 
@@ -315,7 +375,7 @@ def test_telegram_all_sources_empty_shows_each_block_once():
     assert "Немає вакансій за період." not in body
 
 
-def test_telegram_falls_back_when_no_block_is_drawn():
+def test_telegram_shows_both_sources_when_neither_was_scanned():
     msgs = dr.build_telegram_messages(
         today="2026-09-14",
         cutoff="2026-09-12",
@@ -325,7 +385,10 @@ def test_telegram_falls_back_when_no_block_is_drawn():
         sent_at="14-09-2026 21:00",
         totals={},
     )
-    assert "Немає вакансій за період." in "\n".join(msgs)
+    body = "\n".join(msgs)
+    assert body.count("<i>Сайт не відповів, вакансії не перевірено</i>") == 2
+    assert "<b>🔵 Djinni</b>" in body
+    assert "<b>🟢 DOU</b>" in body
 
 
 def test_telegram_splits_and_respects_limit():
@@ -785,6 +848,22 @@ def test_prepare_highlights_a_dou_vacancy_by_its_description(monkeypatch):
 
 
 # --- week_count ------------------------------------------------------------
+
+def test_last_posted_takes_the_newest_date_the_digest_would_list():
+    data = {
+        "djinni": [
+            _vac(title="Product Designer", date_posted="2026-11-25"),
+            _vac(title="UX Designer", date_posted="2026-11-27"),
+            # Scraped, but not in the family the digest ships.
+            _vac(title="Graphic Designer", date_posted="2026-11-30"),
+            # No date to count from.
+            _vac(title="Product Designer", date_posted=None),
+        ],
+        # Nothing to count from, e.g. a board that failed to scrape.
+        "dou": [],
+    }
+    assert dr.last_posted(data) == {"djinni": "2026-11-27"}
+
 
 def test_week_count_covers_seven_days_and_the_digest_filter():
     today = datetime.date(2026, 9, 22)
