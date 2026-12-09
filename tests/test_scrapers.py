@@ -251,55 +251,49 @@ def test_parse_djinni_ld_ignores_non_jobposting_and_bad_dates():
     assert items[0]["date_posted"] is None
 
 
-# --- fetch_all: Djinni's Design listing ------------------------------------
+# --- fetch_all: scanned totals ---------------------------------------------
 
 
-def _vac(vid, title):
-    return {"source": "djinni", "id": vid, "title": title}
+def _vac(vid, title, category=None, source="djinni"):
+    v = {"source": source, "id": vid, "title": title}
+    if category is not None:
+        v["category"] = category
+    return v
 
 
-def _fake_djinni(main, design):
-    def fetch(max_pages=20, urls=scrapers.DJINNI_URLS):
-        if urls == scrapers.DJINNI_DESIGN_URLS:
-            if isinstance(design, Exception):
-                raise design
-            return list(design)
-        return list(main)
-
-    return fetch
-
-
-def test_fetch_all_adds_design_listing_without_counting_it(monkeypatch):
+def test_fetch_all_leaves_djinni_design_tag_out_of_analytics_total(monkeypatch):
     # On 9 December 2026 Angle2 filed a UX/UI vacancy under Djinni's broad
     # Design tag, and the digest, which read only Product Design and UI UX,
-    # never showed it.
-    main = [_vac("1", "Product Designer"), _vac("2", "Motion Designer")]
-    design = [
-        _vac("1", "Product Designer"),  # on both listings: kept once
-        _vac("3", "Middle/Senior UX/UI Designer"),
-        _vac("4", "Sound Designer"),  # dropped by the title filter
+    # never showed it. The listing now takes in Design as well.
+    djinni = [
+        _vac("1", "Product Designer", "Product Design"),
+        _vac("2", "Art Director", "UI UX"),
+        _vac("3", "Middle/Senior UX/UI Designer", "Design"),
+        _vac("4", "Sound Designer", "Design"),  # dropped by the title filter
     ]
-    monkeypatch.setattr(scrapers, "fetch_dou", lambda: [])
-    monkeypatch.setattr(scrapers, "fetch_djinni", _fake_djinni(main, design))
+    dou = [_vac("10", "UI Designer", source="dou"), _vac("11", "3D Artist", source="dou")]
+    monkeypatch.setattr(scrapers, "fetch_dou", lambda: dou)
+    monkeypatch.setattr(scrapers, "fetch_djinni", lambda: djinni)
     data = scrapers.fetch_all()
     assert [v["id"] for v in data["djinni"]] == ["1", "3"]
-    # The scanned total that feeds the analytics series counts the main
-    # listing alone.
-    assert data["_totals"]["djinni"] == 2
+    # The digest heading counts the whole listing, as DOU's does.
+    assert data["_digest_totals"] == {"dou": 2, "djinni": 4}
+    # The analytics series keeps counting Product Design and UI UX alone.
+    assert data["_totals"] == {"dou": 2, "djinni": 2}
     assert data["_errors"] == {}
 
 
-def test_fetch_all_keeps_main_djinni_listing_when_design_fails(monkeypatch, capsys):
-    main = [_vac("1", "UI/UX Designer")]
-    monkeypatch.setattr(scrapers, "fetch_dou", lambda: [])
-    monkeypatch.setattr(
-        scrapers, "fetch_djinni", _fake_djinni(main, RuntimeError("boom"))
-    )
-    data = scrapers.fetch_all()
-    assert [v["id"] for v in data["djinni"]] == ["1"]
-    assert data["_totals"]["djinni"] == 1
-    assert data["_errors"] == {}
-    assert "Djinni Design listing skipped" in capsys.readouterr().err
+def test_parse_djinni_ld_keeps_the_category():
+    posting = {
+        "@type": "JobPosting",
+        "title": "UX/UI Designer",
+        "url": "https://djinni.co/jobs/861736-ux-ui-designer/",
+        "category": "Design",
+        "datePosted": "2026-12-09T14:36:03.529710",
+    }
+    other = dict(posting, url="https://djinni.co/jobs/1/", category=["Design"])
+    items = scrapers._parse_djinni_ld(_djinni_html(posting, other))
+    assert [v["category"] for v in items] == ["Design", ""]
 
 
 # --- listing retry ---------------------------------------------------------
