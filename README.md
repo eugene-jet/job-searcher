@@ -133,7 +133,9 @@ The same suite runs in CI on every push and pull request
 - **`scrapers.py`** fetches and normalizes vacancies from both boards using only
   the Python standard library. DOU is paginated through its `xhr-load` endpoint
   and its Ukrainian "day month" list date is parsed; Djinni is read from the
-  `JobPosting` JSON-LD on each results page, including its `datePosted`. Only
+  `JobPosting` JSON-LD on each results page, including its `datePosted`. Djinni
+  is read twice: the Product Design + UI UX listing, and then its broad Design
+  listing, where a recruiter sometimes files a UI/UX vacancy instead. Only
   titles matching the Product Design / UI/UX filter are kept.
 - **`daily_report.py`** runs the scrapers and, for each kept Djinni vacancy, reads
   the vacancy page's "Оновлено" (updated) date and uses it in place of the
@@ -237,7 +239,12 @@ still matters for DOU, whose listing is the board's whole Design category and so
 carries graphic-design titles the digest drops. Djinni is scoped by tag instead,
 and `DJINNI_URLS` asks only for Product Design and UI UX, so graphic-design
 vacancies reach neither the digest nor the scanned total that feeds the
-analytics series. A title naming both families (`Graphic/UX Designer`) counts as
+analytics series. Djinni's broad Design tag (`DJINNI_DESIGN_URLS`) is read as
+well, because a Product Design or UI/UX vacancy is sometimes filed there instead
+of under the two tags. Its vacancies pass through the same title filter, which
+drops the motion, sound and art-direction roles that make up most of it, and
+they are not added to the scanned total, so the analytics series still counts
+the two tags alone. A title naming both families (`Graphic/UX Designer`) counts as
 UI/UX and is sent. Restoring graphic-design roles means putting the
 `Graphic%20Design` tag back in `DJINNI_URLS` and dropping the `PRODUCT_UI_UX`
 filter in `_prepare`.

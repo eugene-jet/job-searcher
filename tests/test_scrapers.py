@@ -251,6 +251,57 @@ def test_parse_djinni_ld_ignores_non_jobposting_and_bad_dates():
     assert items[0]["date_posted"] is None
 
 
+# --- fetch_all: Djinni's Design listing ------------------------------------
+
+
+def _vac(vid, title):
+    return {"source": "djinni", "id": vid, "title": title}
+
+
+def _fake_djinni(main, design):
+    def fetch(max_pages=20, urls=scrapers.DJINNI_URLS):
+        if urls == scrapers.DJINNI_DESIGN_URLS:
+            if isinstance(design, Exception):
+                raise design
+            return list(design)
+        return list(main)
+
+    return fetch
+
+
+def test_fetch_all_adds_design_listing_without_counting_it(monkeypatch):
+    # On 9 December 2026 Angle2 filed a UX/UI vacancy under Djinni's broad
+    # Design tag, and the digest, which read only Product Design and UI UX,
+    # never showed it.
+    main = [_vac("1", "Product Designer"), _vac("2", "Motion Designer")]
+    design = [
+        _vac("1", "Product Designer"),  # on both listings: kept once
+        _vac("3", "Middle/Senior UX/UI Designer"),
+        _vac("4", "Sound Designer"),  # dropped by the title filter
+    ]
+    monkeypatch.setattr(scrapers, "fetch_dou", lambda: [])
+    monkeypatch.setattr(scrapers, "fetch_djinni", _fake_djinni(main, design))
+    data = scrapers.fetch_all()
+    assert [v["id"] for v in data["djinni"]] == ["1", "3"]
+    # The scanned total that feeds the analytics series counts the main
+    # listing alone.
+    assert data["_totals"]["djinni"] == 2
+    assert data["_errors"] == {}
+
+
+def test_fetch_all_keeps_main_djinni_listing_when_design_fails(monkeypatch, capsys):
+    main = [_vac("1", "UI/UX Designer")]
+    monkeypatch.setattr(scrapers, "fetch_dou", lambda: [])
+    monkeypatch.setattr(
+        scrapers, "fetch_djinni", _fake_djinni(main, RuntimeError("boom"))
+    )
+    data = scrapers.fetch_all()
+    assert [v["id"] for v in data["djinni"]] == ["1"]
+    assert data["_totals"]["djinni"] == 1
+    assert data["_errors"] == {}
+    assert "Djinni Design listing skipped" in capsys.readouterr().err
+
+
 # --- listing retry ---------------------------------------------------------
 
 
