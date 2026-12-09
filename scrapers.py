@@ -11,7 +11,6 @@ import datetime
 import http.cookiejar
 import json
 import re
-import sys
 import time
 import urllib.error
 import urllib.parse
@@ -25,33 +24,30 @@ USER_AGENT = (
 DOU_URL = "https://jobs.dou.ua/vacancies/?category=Design"
 DOU_XHR = "https://jobs.dou.ua/vacancies/xhr-load/?category=Design"
 # Djinni scopes its listing by canonical primary-keyword tags, not by title
-# text. Its broad "Design" tag is mostly other design roles (Motion, Sound,
-# Creative, Art Director...), so the main listing is scoped to the two tags we
-# actually want: Product Design and UI UX. The Graphic Design tag was listed here as well until
-# the digest narrowed to Product Design / UI/UX; it is left out again so the
-# scanned total this scraper reports — the number the analytics time series
-# plots — keeps counting the same two tags it counted before, rather than
-# stepping up by a tag whose vacancies are no longer sent. Both tags are passed
-# to one basic-search listing so the scraper sees the same result set a visitor
-# sees at that URL — including Djinni's default filters, which trim the raw
-# per-tag union down to what the site shows. Fetching each tag separately would
-# bypass those filters and surface more than the site reports.
+# text. The listing reads three of them: Product Design and UI UX, the two the
+# digest is about, and the broad Design tag, because a recruiter sometimes files
+# a Product Design or UI/UX vacancy there instead. On 9 December 2026 Angle2's
+# "Middle/Senior UX/UI Designer" went up under Design and never reached the
+# digest, and five more such vacancies had done the same over the month before.
+# Design is mostly other roles (Motion, Sound, Creative, Art Director...), which
+# the title filter drops. The Graphic Design tag was listed here as well until
+# the digest narrowed to Product Design / UI/UX, and is left out. All three tags
+# are passed to one basic-search listing so the scraper sees the same result set
+# a visitor sees at that URL — including Djinni's default filters, which trim
+# the raw per-tag union down to what the site shows. Fetching each tag
+# separately would bypass those filters and surface more than the site reports.
 DJINNI_URLS = (
     "https://djinni.co/jobs/?search_type=basic-search"
-    "&primary_keyword=Product%20Design&primary_keyword=UI%20UX",
+    "&primary_keyword=Product%20Design&primary_keyword=UI%20UX"
+    "&primary_keyword=Design",
 )
 
-# A recruiter can still file a Product Design or UI/UX vacancy under the broad
-# Design tag instead of the two above. On 9 December 2026 Angle2's
-# "Middle/Senior UX/UI Designer" went up there and never reached the digest, and
-# five more such vacancies had done the same over the month before. So the
-# Design listing is read as well, after the main one. Its vacancies go through
-# the same title filter, which drops the motion, sound and art-direction roles
-# that make up most of it, and they are left out of the scanned total, which
-# keeps counting DJINNI_URLS alone so the analytics series does not step up.
-DJINNI_DESIGN_URLS = (
-    "https://djinni.co/jobs/?search_type=basic-search&primary_keyword=Design",
-)
+# Each Djinni vacancy names its tag in the JSON-LD "category" field. The scanned
+# total the analytics series records leaves this tag out, so the series keeps
+# counting the Product Design and UI UX vacancies it counted before Design was
+# added, rather than stepping up by about thirty mostly unrelated ones. The
+# digest heading counts the whole listing, as DOU's counts its whole category.
+DJINNI_UNCOUNTED_CATEGORY = "Design"
 
 # Pause between consecutive requests to a board. One run opens roughly ninety
 # pages — the listings, then one page per vacancy to read its "Оновлено"
@@ -387,15 +383,18 @@ def _parse_djinni_ld(html):
                     # The list JSON-LD already carries the full description, so
                     # Djinni needs no per-vacancy fetch to search its text.
                     "description": _clean(j.get("description", "")),
+                    # The primary-keyword tag, e.g. "UI UX"; see
+                    # DJINNI_UNCOUNTED_CATEGORY.
+                    "category": j.get("category") if isinstance(j.get("category"), str) else "",
                 }
             )
     return items
 
 
-def fetch_djinni(max_pages=20, urls=DJINNI_URLS):
+def fetch_djinni(max_pages=20):
     opener, _ = _build_opener()
     seen, unique = set(), []
-    for base in urls:
+    for base in DJINNI_URLS:
         # Djinni's rel="next" marker is unreliable — a middle page can omit it
         # while later pages still hold results — so don't trust it to end
         # pagination. Walk pages until one is short (fewer than DJINNI_PAGE_SIZE,
@@ -452,41 +451,26 @@ def fetch_djinni_updated(url, today=None):
     return _parse_dou_date(m.group(1), today)
 
 
-def _fetch_djinni_design(known_ids):
-    """Return the vacancies on Djinni's Design listing that ``known_ids`` lacks.
-
-    Best-effort: the listing adds a vacancy or two a week to the main Djinni
-    one, so a failure here is reported on stderr and yields an empty list
-    rather than taking the whole board out of the digest.
-    """
-    try:
-        found = fetch_djinni(urls=DJINNI_DESIGN_URLS)
-    except Exception as exc:  # noqa: BLE001 - keep the main Djinni listing
-        sys.stderr.write(
-            "Djinni Design listing skipped: %s: %s\n" % (type(exc).__name__, exc)
-        )
-        return []
-    return [v for v in found if v["id"] not in known_ids]
-
-
 def fetch_all(relevant_only=True):
     """Return {'dou': [...], 'djinni': [...]} of vacancies.
 
     Each source is fetched independently; a failure in one does not abort the
-    other. Errors are attached under the '_errors' key. The '_totals' key holds
-    the raw number of vacancies each board returned *before* the relevance
-    title filter, so the report can show "kept/scanned" per source; a source
-    that failed is absent from '_totals'. For Djinni that is the main listing
-    alone: the vacancies found only on its Design listing are added afterwards
-    and not counted (see DJINNI_DESIGN_URLS).
+    other. Errors are attached under the '_errors' key. The '_digest_totals'
+    key holds the raw number of vacancies each board returned *before* the
+    relevance title filter, so the digest can show "kept/scanned" per source.
+    The '_totals' key holds the figure the analytics series records: the same
+    number, except that Djinni's leaves out its Design tag (see
+    DJINNI_UNCOUNTED_CATEGORY). A source that failed is absent from both.
     """
-    result = {"dou": [], "djinni": [], "_errors": {}, "_totals": {}}
+    result = {"dou": [], "djinni": [], "_errors": {}, "_totals": {}, "_digest_totals": {}}
     for name, fn in (("dou", fetch_dou), ("djinni", fetch_djinni)):
         try:
             found = fn()
-            result["_totals"][name] = len(found)
-            if name == "djinni":
-                found += _fetch_djinni_design({v["id"] for v in found})
+            result["_digest_totals"][name] = len(found)
+            # DOU vacancies carry no category, so every one of them counts.
+            result["_totals"][name] = sum(
+                1 for v in found if v.get("category") != DJINNI_UNCOUNTED_CATEGORY
+            )
             if relevant_only:
                 found = [v for v in found if is_relevant(v["title"])]
             result[name] = found

@@ -782,7 +782,10 @@ def main():
 
     data = scrapers.fetch_all(relevant_only=True)
     errors = data.get("_errors", {})
-    totals = data.get("_totals", {})
+    # The scanned figure each digest heading shows: the whole listing the
+    # heading's link opens. The analytics row below records a narrower figure
+    # for Djinni, without its Design tag (see scrapers.fetch_all).
+    totals = data.get("_digest_totals", {})
 
     # If BOTH sources failed, exit non-zero so the run is visibly broken and no
     # empty report gets committed.
@@ -854,16 +857,17 @@ def main():
         return 0
 
     # Record the day's per-source scanned totals — the raw number each board
-    # returns before the relevance filter, i.e. the count the site itself shows
-    # (DOU's whole Design category, Djinni's Product Design + UI/UX tag listing) —
+    # returns before the relevance filter (DOU's whole Design category, and the
+    # Product Design and UI UX vacancies of Djinni's listing, without Design) —
     # then regenerate the Excel workbook + chart from the running CSV. A source
     # that failed is absent from `_totals`, so `.get` yields None, which is stored
     # as a gap in the chart rather than a real zero.
     import analytics  # lazy: only the normal path needs it (and openpyxl)
 
+    scanned = data.get("_totals", {})
     counts = {
-        "dou": totals.get("dou"),
-        "djinni": totals.get("djinni"),
+        "dou": scanned.get("dou"),
+        "djinni": scanned.get("djinni"),
     }
     analytics.record_day(counts, today)
     analytics.build_workbook()
