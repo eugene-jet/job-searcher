@@ -367,3 +367,43 @@ def test_read_listing_does_not_retry_a_client_error(monkeypatch):
         scrapers._read_listing(opener, "u")
     assert opener.calls == 1
     assert waits == []
+
+
+# --- empty DOU listing -----------------------------------------------------
+
+EMPTY_DOU_PAGE = "<html><head><title>Just a moment...</title></head><body></body></html>"
+
+
+class _PagesOpener:
+    """Serve the queued page bodies in turn, repeating the last one."""
+
+    def __init__(self, bodies):
+        self.bodies = list(bodies)
+        self.calls = 0
+
+    def open(self, req, timeout=None):
+        self.calls += 1
+        body = self.bodies.pop(0) if len(self.bodies) > 1 else self.bodies[0]
+        return _Body(body)
+
+
+def test_fetch_dou_reads_an_empty_listing_again(monkeypatch):
+    # On 13 December 2026 DOU answered the 20:00 digest with a listing page
+    # that held no vacancies and no HTTP error, and the digest showed DOU 0/0.
+    waits = []
+    monkeypatch.setattr(scrapers.time, "sleep", waits.append)
+    opener = _PagesOpener([EMPTY_DOU_PAGE, DOU_FIXTURE])
+    monkeypatch.setattr(scrapers, "_build_opener", lambda: (opener, []))
+    items = scrapers.fetch_dou()
+    assert [v["id"] for v in items] == ["12345", "67890"]
+    assert opener.calls == 2
+    assert waits == [scrapers.LISTING_RETRY_DELAY_SEC]
+
+
+def test_fetch_dou_raises_when_the_listing_stays_empty(monkeypatch):
+    monkeypatch.setattr(scrapers.time, "sleep", lambda s: None)
+    opener = _PagesOpener([EMPTY_DOU_PAGE])
+    monkeypatch.setattr(scrapers, "_build_opener", lambda: (opener, []))
+    with pytest.raises(RuntimeError, match="no vacancies.*Just a moment"):
+        scrapers.fetch_dou()
+    assert opener.calls == scrapers.LISTING_RETRIES + 1

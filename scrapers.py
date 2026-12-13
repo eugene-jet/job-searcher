@@ -253,11 +253,37 @@ def _parse_dou_html(html, today=None):
     return items
 
 
+# DOU's Design category always holds a couple of hundred vacancies, so a first
+# listing page with none of them is a bad answer rather than an empty board. On
+# 13 December 2026 DOU served the 20:00 digest such a page with no HTTP error:
+# the digest went out with DOU as "nothing in the window" (0/0) and the
+# analytics series recorded a 0, while the refresh runs half an hour either side
+# read the listing fine. An empty first page is read again after the same pause
+# as a 403, and if it is still empty it is raised, so the digest reports DOU as
+# failed and the series leaves a gap instead of a zero.
+_PAGE_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.S | re.I)
+
+
+def _read_dou_first_page(opener):
+    """Return the vacancies on the first DOU listing page, retrying an empty one."""
+    for attempt in range(LISTING_RETRIES + 1):
+        if attempt:
+            time.sleep(LISTING_RETRY_DELAY_SEC)
+        html = _read_listing(opener, DOU_URL)
+        items = _parse_dou_html(html)
+        if items:
+            return items
+    title = _PAGE_TITLE.search(html)
+    raise RuntimeError(
+        "DOU listing had no vacancies (%d bytes, title %r)"
+        % (len(html), _clean(title.group(1))[:80] if title else "")
+    )
+
+
 def fetch_dou(max_pages=40):
     opener, jar = _build_opener()
 
-    html = _read_listing(opener, DOU_URL)
-    items = _parse_dou_html(html)
+    items = _read_dou_first_page(opener)
 
     csrf = None
     for c in jar:
