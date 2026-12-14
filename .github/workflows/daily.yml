@@ -74,6 +74,10 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # Optional: the owner's own Telegram id, the same value the Worker
+          # holds. A scheduled digest with a board that failed to scrape, or
+          # with recipients it could not reach, sends a short alert there.
+          OWNER_CHAT_ID: ${{ secrets.OWNER_CHAT_ID }}
           # Optional: when set, the report also sends to everyone who subscribed
           # to the bot with /start and retires chats that blocked it. See
           # trigger/README.md. Both are unset until the subscription bot is live.

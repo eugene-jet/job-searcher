@@ -594,6 +594,63 @@ def deactivate_subscribers(chat_ids):
         sys.stderr.write("Subscriber deactivate failed: %s\n" % exc)
 
 
+# The owner hears about a digest that went out wrong when it goes out, without
+# reading the run log. The Worker already writes to the owner's chat when it
+# cannot dispatch the workflow at all; this covers what goes wrong inside a run
+# it did dispatch. On 13 December 2026 the 20:00 digest showed DOU as "0/0"
+# while the run log said "errors: none"; since #316 that case is a board error,
+# and a board error is what this alert reports, along with recipients whose
+# delivery failed. A recipient who blocked the bot is ordinary churn and is not
+# reported. Only the twice-daily digest alerts: the half-hourly refresh runs and
+# the /start welcome runs stay quiet, so an outage that lasts the afternoon
+# brings one alert per digest rather than one every half hour.
+def owner_alert_text(sent_at, errors, failed=0, total=0, sent=True):
+    """Return the owner's alert for a digest run, or None when nothing went wrong.
+
+    ``errors`` maps a board to the reason its scrape failed (the ``_errors`` of
+    ``scrapers.fetch_all``). ``failed`` counts the recipients whose delivery
+    failed for a reason other than a block, out of ``total``. ``sent`` is False
+    when the run stopped before sending anything.
+    """
+    lines = [
+        "• %s не прочитано: %s" % (SOURCE_LABEL.get(source, source), reason)
+        for source, reason in sorted(errors.items())
+    ]
+    if failed:
+        lines.append("• Не доставлено %d з %d отримувачів" % (failed, total))
+    if not sent:
+        lines.append("• Розсилку не надіслано, звіт не збережено")
+    if not lines:
+        return None
+    text = "⚠️ Проблеми з розсилкою %s:\n\n%s" % (sent_at, "\n".join(lines))
+    run = _run_url()
+    if run:
+        text += "\n\nЛог запуску: %s" % run
+    return text
+
+
+def _run_url():
+    """Return this GitHub Actions run's page, or "" outside Actions."""
+    server = os.environ.get("GITHUB_SERVER_URL")
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    run_id = os.environ.get("GITHUB_RUN_ID")
+    if not (server and repo and run_id):
+        return ""
+    return "%s/%s/actions/runs/%s" % (server, repo, run_id)
+
+
+def alert_owner(text):
+    """Send ``text`` to ``OWNER_CHAT_ID``; a no-op without it, a token or a text.
+
+    ``OWNER_CHAT_ID`` is a repository secret, so GitHub masks it in the log.
+    """
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    owner = os.environ.get("OWNER_CHAT_ID", "").strip()
+    if not (text and token and owner):
+        return
+    print("Owner alert: %s" % _send_chunk(token, owner, _esc(text)))
+
+
 def last_posted(data):
     """Return the newest posting date of each board, as ``{source: iso_date}``.
 
@@ -787,13 +844,18 @@ def main():
     # for Djinni, without its Design tag (see scrapers.fetch_all).
     totals = data.get("_digest_totals", {})
 
+    only_chat = os.environ.get("ONLY_CHAT_ID", "").strip()
+    # Only the scheduled digest alerts the owner (see owner_alert_text).
+    digest_run = not only_chat and not os.environ.get("REFRESH_ONLY", "").strip()
+
     # If BOTH sources failed, exit non-zero so the run is visibly broken and no
     # empty report gets committed.
     if errors and not data["dou"] and not data["djinni"]:
         sys.stderr.write("Both scrapers failed: %s\n" % errors)
+        if digest_run:
+            alert_owner(owner_alert_text(sent_at, errors, sent=False))
         return 1
 
-    only_chat = os.environ.get("ONLY_CHAT_ID", "").strip()
     # A welcome run skips the slow per-vacancy fetches for a faster reply.
     highlight, djinni, dou, djinni_all, dou_all = _prepare(
         data, today_d, cutoff, fast=bool(only_chat)
@@ -897,6 +959,7 @@ def main():
     # Recipients are the static TELEGRAM_CHAT_ID list plus everyone who
     # subscribed to the bot with /start (fetched from the Worker); see
     # collect_recipients. Delivery is skipped locally, where no token is set.
+    failed = total = 0
     if token:
         recipients = collect_recipients()
         mask_chat_ids(recipients)
@@ -930,7 +993,10 @@ def main():
                 "Telegram: delivered to %d/%d recipients, %d blocked"
                 % (sent, len(recipients), len(blocked))
             )
+            total = len(recipients)
+            failed = total - sent - len(blocked)
 
+    alert_owner(owner_alert_text(sent_at, errors, failed, total))
     return 0
 
 

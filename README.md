@@ -183,6 +183,16 @@ Telegram delivery is enabled by two repository secrets, `TELEGRAM_BOT_TOKEN` and
 notification. `TELEGRAM_CHAT_ID` may list several comma-separated destinations
 (for example a personal DM alongside a channel).
 
+An optional third secret, `OWNER_CHAT_ID`, is the owner's own Telegram id — the
+same value the Worker uses for `/stats` and its dispatch alert. When it is set,
+a scheduled digest that had a problem sends the owner a short alert right after
+it goes out: which board failed to scrape and why, how many recipients it could
+not reach (recipients who blocked the bot are not counted), and a link to the
+run. When both boards fail and nothing is sent, the alert says so too. The
+half-hourly refresh runs and the `/start` welcome runs never alert, so an outage
+brings one alert per digest rather than one every half hour. A clean digest
+sends nothing.
+
 Optionally the digest can run as a subscription bot: people open
 [@JobsbroBot](https://t.me/JobsbroBot) and press `/start`, and each receives the
 report in their own DM. Pressing `/start` also sends the **current digest right
