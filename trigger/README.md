@@ -575,6 +575,11 @@ tick, so the alert repeats at most once every six hours
 every half hour. Without `OWNER_CHAT_ID` the failure is only logged, where
 `wrangler tail` shows it.
 
+This alert covers only a run the Worker could not start. What goes wrong inside
+a run it did start, such as a board that failed to scrape, is reported by the
+digest itself, to the same `OWNER_CHAT_ID` set as a repository secret (see
+"Automation" in the main README).
+
 A server error (HTTP 5xx) is different: it is GitHub's own fault, not the
 token's, and it usually passes within seconds. On 14 October 2026 a single
 HTTP 500 cost one refresh and raised a false alarm about `GH_TOKEN`, while the

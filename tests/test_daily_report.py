@@ -4,6 +4,7 @@ import datetime
 import io
 import json
 import urllib.error
+import urllib.parse
 
 import pytest
 
@@ -1072,3 +1073,81 @@ def test_telegram_without_notice_starts_with_the_heading():
         totals={"djinni": 1},
     )
     assert msgs[0].startswith("<b>Design вакансії")
+
+
+# --- owner alert -----------------------------------------------------------
+
+def _no_run_url(monkeypatch):
+    for name in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_owner_alert_text_is_none_for_a_clean_digest(monkeypatch):
+    _no_run_url(monkeypatch)
+    assert dr.owner_alert_text("14-12-2026 20:00", {}, failed=0, total=34) is None
+
+
+def test_owner_alert_text_names_a_failed_board(monkeypatch):
+    # The case of 13 December 2026, once #316 turned an empty DOU page into an
+    # error: the digest still goes out, and the owner is told DOU was not read.
+    _no_run_url(monkeypatch)
+    text = dr.owner_alert_text(
+        "14-12-2026 20:00",
+        {"dou": "RuntimeError: DOU listing had no vacancies (812 bytes, title '')"},
+        failed=0,
+        total=34,
+    )
+    assert text.startswith("⚠️ Проблеми з розсилкою 14-12-2026 20:00:")
+    assert "• DOU не прочитано: RuntimeError: DOU listing had no vacancies" in text
+    assert "доставлено" not in text
+    assert "Лог запуску" not in text
+
+
+def test_owner_alert_text_counts_failed_deliveries_and_links_the_run(monkeypatch):
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    text = dr.owner_alert_text("14-12-2026 11:00", {}, failed=2, total=34)
+    assert "• Не доставлено 2 з 34 отримувачів" in text
+    assert text.endswith("Лог запуску: https://github.com/owner/repo/actions/runs/42")
+
+
+def test_owner_alert_text_says_when_nothing_was_sent(monkeypatch):
+    _no_run_url(monkeypatch)
+    text = dr.owner_alert_text(
+        "14-12-2026 11:00",
+        {"dou": "HTTPError: HTTP Error 404: Not Found", "djinni": "URLError: timed out"},
+        sent=False,
+    )
+    # Boards are listed in a fixed order, whatever order the errors came in.
+    assert text.split("\n")[2:] == [
+        "• Djinni не прочитано: URLError: timed out",
+        "• DOU не прочитано: HTTPError: HTTP Error 404: Not Found",
+        "• Розсилку не надіслано, звіт не збережено",
+    ]
+
+
+def test_alert_owner_sends_escaped_text_to_the_owner(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "token")
+    monkeypatch.setenv("OWNER_CHAT_ID", " 777 ")
+    calls = _patch_urlopen(monkeypatch, lambda i, req: None)
+    dr.alert_owner("⚠️ DOU <title> & more")
+    assert len(calls) == 1
+    body = dict(urllib.parse.parse_qsl(calls[0].data.decode()))
+    assert body["chat_id"] == "777"
+    assert body["text"] == "⚠️ DOU &lt;title&gt; &amp; more"
+
+
+@pytest.mark.parametrize(
+    "token, owner, text",
+    [(None, "777", "alert"), ("token", None, "alert"), ("token", "777", None)],
+)
+def test_alert_owner_does_nothing_without_a_token_owner_or_text(monkeypatch, token, owner, text):
+    for name, value in (("TELEGRAM_BOT_TOKEN", token), ("OWNER_CHAT_ID", owner)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    calls = _patch_urlopen(monkeypatch, lambda i, req: None)
+    dr.alert_owner(text)
+    assert calls == []
