@@ -487,16 +487,20 @@ def test_send_telegram_all_succeed(monkeypatch):
     assert len(calls) == 3
 
 
-def test_send_telegram_continues_after_a_failing_chunk(monkeypatch):
-    # The second chunk fails; the third must still be attempted, and the overall
-    # result reports the failure.
-    def behaviour(i, req):
-        return urllib.error.URLError("boom") if i == 1 else None
+def _fails_chunk_b(i, req):
+    """Behaviour for _patch_urlopen: every attempt at chunk "b" drops."""
+    if b"text=b&" in req.data:
+        return urllib.error.URLError("boom")
+    return None
 
-    calls = _patch_urlopen(monkeypatch, behaviour)
+
+def test_send_telegram_continues_after_a_failing_chunk(monkeypatch):
+    # The second chunk keeps failing; the third must still be attempted, and the
+    # overall result reports the failure.
+    calls = _patch_urlopen(monkeypatch, _fails_chunk_b)
     ok = dr.send_telegram("token", "chat", ["a", "b", "c"])
     assert ok is False
-    assert len(calls) == 3
+    assert len(calls) == 1 + (dr.TELEGRAM_RETRIES_ON_NETWORK_ERROR + 1) + 1
 
 
 # --- _deliver classification -----------------------------------------------
@@ -527,14 +531,29 @@ def test_deliver_blocked_on_400(monkeypatch):
 
 
 def test_deliver_error_continues_and_keeps_recipient(monkeypatch):
-    # A transient failure on one chunk is reported as "error" (not "blocked"),
-    # and the later chunks are still attempted.
-    def behaviour(i, req):
-        return urllib.error.URLError("boom") if i == 1 else None
-
-    calls = _patch_urlopen(monkeypatch, behaviour)
+    # A chunk that still fails after its retries is reported as "error" (not
+    # "blocked"), and the later chunks are still attempted.
+    calls = _patch_urlopen(monkeypatch, _fails_chunk_b)
     assert dr._deliver("token", "chat", ["a", "b", "c"]) == "error"
-    assert len(calls) == 3
+    assert len(calls) == 1 + (dr.TELEGRAM_RETRIES_ON_NETWORK_ERROR + 1) + 1
+
+
+def test_deliver_retries_after_a_dropped_connection(monkeypatch, slept):
+    # The failure of 2026-12-15: the connection was reset before the request
+    # went out. One pause and a second attempt get the digest through.
+    reset = urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer"))
+    calls = _patch_urlopen(monkeypatch, lambda i, req: reset if i == 0 else None)
+    assert dr._deliver("token", "chat", ["a"]) == "ok"
+    assert len(calls) == 2
+    assert slept == [dr.TELEGRAM_NETWORK_RETRY_WAIT_SEC, dr.TELEGRAM_SEND_INTERVAL_SEC]
+
+
+def test_deliver_does_not_retry_a_failure_after_the_request_was_sent(monkeypatch):
+    # A reset while reading the reply is not a URLError: Telegram may already
+    # have delivered the message, so it is not sent a second time.
+    calls = _patch_urlopen(monkeypatch, lambda i, req: ConnectionResetError(104, "reset"))
+    assert dr._deliver("token", "chat", ["a"]) == "error"
+    assert len(calls) == 1
 
 
 def _http_429(retry_after=None):

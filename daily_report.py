@@ -234,6 +234,13 @@ TELEGRAM_SEND_INTERVAL_SEC = 0.05
 TELEGRAM_RETRIES_ON_429 = 3
 TELEGRAM_MAX_RETRY_WAIT_SEC = 60
 
+# A connection to Telegram that drops before the request is sent (for example
+# "Connection reset by peer", which cost two recipients the digest of
+# 2026-12-15) is retried that many times after a short pause. Such drops come
+# and go within seconds, and at most this adds a few seconds per recipient.
+TELEGRAM_RETRIES_ON_NETWORK_ERROR = 2
+TELEGRAM_NETWORK_RETRY_WAIT_SEC = 3
+
 
 def _esc(text):
     return (
@@ -408,7 +415,10 @@ def _deliver(token, chat_id, messages):
 
 
 def _send_chunk(token, chat_id, msg):
-    """Send one message, retrying after a 429; return "ok", "blocked" or "error"."""
+    """Send one message, retrying after a 429 or a dropped connection.
+
+    Returns "ok", "blocked" or "error".
+    """
     data = urllib.parse.urlencode(
         {
             "chat_id": chat_id,
@@ -418,7 +428,8 @@ def _send_chunk(token, chat_id, msg):
         }
     ).encode()
     url = "https://api.telegram.org/bot%s/sendMessage" % token
-    for attempt in range(TELEGRAM_RETRIES_ON_429 + 1):
+    rate_limited = network_failures = 0
+    while True:
         try:
             with urllib.request.urlopen(
                 urllib.request.Request(url, data=data), timeout=30
@@ -426,7 +437,8 @@ def _send_chunk(token, chat_id, msg):
                 resp.read()
             return "ok"
         except urllib.error.HTTPError as exc:
-            if exc.code == 429 and attempt < TELEGRAM_RETRIES_ON_429:
+            if exc.code == 429 and rate_limited < TELEGRAM_RETRIES_ON_429:
+                rate_limited += 1
                 wait = _retry_after(exc)
                 sys.stderr.write(
                     "Telegram 429 for %s, retrying in %ds\n" % (chat_id, wait)
@@ -443,10 +455,26 @@ def _send_chunk(token, chat_id, msg):
                 return "blocked"
             sys.stderr.write("Telegram send failed for %s: %s\n" % (chat_id, exc))
             return "error"
+        except urllib.error.URLError as exc:
+            # urllib raises a plain URLError only when the request itself could
+            # not be sent (connecting, the TLS handshake, writing the body), so
+            # Telegram never got the message and sending it again cannot
+            # duplicate it. A failure while reading the reply surfaces as a
+            # different exception and is not retried, because by then the
+            # message may already have been delivered.
+            if network_failures < TELEGRAM_RETRIES_ON_NETWORK_ERROR:
+                network_failures += 1
+                sys.stderr.write(
+                    "Telegram network error for %s: %s, retrying in %ds\n"
+                    % (chat_id, exc, TELEGRAM_NETWORK_RETRY_WAIT_SEC)
+                )
+                time.sleep(TELEGRAM_NETWORK_RETRY_WAIT_SEC)
+                continue
+            sys.stderr.write("Telegram send failed for %s: %s\n" % (chat_id, exc))
+            return "error"
         except Exception as exc:  # noqa: BLE001 - notification must not break the run
             sys.stderr.write("Telegram send failed for %s: %s\n" % (chat_id, exc))
             return "error"
-    return "error"
 
 
 def _retry_after(exc):
